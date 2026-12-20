@@ -8,6 +8,7 @@
 #   ./spoof.sh -b dell-xps15-9550 -r 1280x720
 #   ./spoof.sh -p "HP Omen 15 (2016)" -r host
 #   ./spoof.sh -v "Windows 11" # pick the VM explicitly (skip VM menu)
+#   ./spoof.sh -d keep -r 1280x720  # do not resize the VDI
 #   ./spoof.sh --list-profiles # list available laptop profiles
 #   ./spoof.sh --help
 set -euo pipefail
@@ -21,6 +22,9 @@ ACPI="VBoxInternal/Devices/acpi/0/Config"
 AHCI="VBoxInternal/Devices/ahci/0/Config/Port0"
 DEFAULT_RES="1280x720"                      # 720p 16:9
 RESOLUTION=""
+DISK_ARG=""
+DISK_GIB=""
+DISK_KEEP=0
 
 usage() {
   cat <<EOF
@@ -36,14 +40,18 @@ Options:
   -r, --resolution R     Set display resolution without showing the TUI menu.
                          R is WxH (e.g. 1280x720, 1366x768, 1920x1080) or
                          "host" to use the host display's current resolution.
+  -d, --disk-gib N|keep  Resize the VDI to N GiB (1-2048, growth-only) or
+                         "keep" to leave the current capacity unchanged
+                         (skip the disk-size menu).
   -m, --menu             Force the interactive menus
   -l, --list-profiles    List available laptop spoof profiles and exit
   -h, --help             Show this help
 
 Installed VirtualBox VMs are detected with 'VBoxManage list vms'. On an
 interactive terminal a VM selection menu is shown first, then a laptop
-brand/model profile menu, then a resolution menu. Without a TTY the current
-ThinkPad T450s profile and 1280x720 are used unless overridden with options.
+brand/model profile menu, then a resolution menu, then a disk-size menu.
+Without a TTY the current ThinkPad T450s profile, 1280x720 and the profile
+disk size are used unless overridden with options.
 EOF
 }
 
@@ -1195,6 +1203,61 @@ choose_resolution() {
   done
 }
 
+choose_disk_size() {
+  local -a labels=()
+  local i choice custom vdi cap_mb cap_gib total
+  DISK_KEEP=1
+  DISK_GIB=""
+  vdi=$(VBoxManage showvminfo "$VM" --machinereadable 2>/dev/null | sed -n 's/^"SATA-0-0"="\(.*\)"$/\1/p' || true)
+  cap_mb=$(VBoxManage showmediuminfo "$vdi" 2>/dev/null | awk -F: '/^Capacity:/ { gsub(/[^0-9]/, "", $2); print $2 }' || true)
+  cap_gib=$(( ${cap_mb:-0} / 1024 ))
+  labels=(
+    "Keep current (${cap_gib} GiB) - do not resize"
+    "64 GiB"
+    "128 GiB"
+    "256 GiB"
+    "512 GiB"
+    "1024 GiB (1 TB)"
+    "2048 GiB (2 TB)"
+  )
+  total=${#labels[@]}
+  while true; do
+    echo
+    echo "Select disk size (current: ${cap_gib} GiB; resize is growth-only, no shrink):"
+    for i in "${!labels[@]}"; do
+      printf '  %2d) %s\n' "$((i + 1))" "${labels[$i]}"
+    done
+    printf '  %2d) Custom size (GiB)\n' "$((total + 1))"
+    echo "   0) Quit"
+    if ! read -r -p "Choice: " choice; then echo; return 0; fi
+    case "$choice" in
+      0) echo "Aborted."; exit 0 ;;
+      ''|*[!0-9]*) echo "Invalid choice."; continue ;;
+    esac
+    if [ "$choice" -eq 1 ]; then
+      DISK_KEEP=1; DISK_GIB=""; return 0
+    elif [ "$choice" -ge 2 ] && [ "$choice" -le "$total" ]; then
+      case "$choice" in
+        2) DISK_GIB=64 ;;
+        3) DISK_GIB=128 ;;
+        4) DISK_GIB=256 ;;
+        5) DISK_GIB=512 ;;
+        6) DISK_GIB=1024 ;;
+        7) DISK_GIB=2048 ;;
+      esac
+      DISK_KEEP=0; return 0
+    elif [ "$choice" -eq "$((total + 1))" ]; then
+      if ! read -r -p "Enter disk size in GiB (1-2048): " custom; then echo; return 0; fi
+      if [[ "$custom" =~ ^[0-9]+$ ]] && [ "$custom" -ge 1 ] && [ "$custom" -le 2048 ]; then
+        DISK_GIB="$custom"; DISK_KEEP=0; return 0
+      fi
+      echo "Invalid size; enter an integer from 1 to 2048."
+    else
+      echo "Invalid choice."
+    fi
+  done
+}
+
 FORCE_MENU=0
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -1212,6 +1275,11 @@ while [ $# -gt 0 ]; do
       RESOLUTION="$2"; shift 2 ;;
     --resolution=*)
       RESOLUTION="${1#*=}"; shift ;;
+    -d|--disk-gib|--disk-size)
+      [ $# -ge 2 ] || { echo "error: $1 requires a GiB value or 'keep'" >&2; exit 2; }
+      DISK_ARG="$2"; shift 2 ;;
+    --disk-gib=*|--disk-size=*|--disk=*)
+      DISK_ARG="${1#*=}"; shift ;;
     -m|--menu) FORCE_MENU=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "error: unknown option: $1" >&2; usage >&2; exit 2 ;;
@@ -1272,6 +1340,27 @@ rw=$((10#${RESOLUTION%x*})); rh=$((10#${RESOLUTION#*x}))
 if (( rw <= 0 || rh <= 0 || rw * rh * 4 > 128 * 1024 * 1024 )); then
   echo "error: resolution $RESOLUTION does not fit in 128 MB VRAM" >&2
   exit 2
+fi
+
+# --- Select disk size option (TUI menu at the end) ---
+if [ -n "$DISK_ARG" ]; then
+  case "${DISK_ARG,,}" in
+    keep|none|no)
+      DISK_KEEP=1; DISK_GIB="" ;;
+    *)
+      if [[ "$DISK_ARG" =~ ^[0-9]+$ ]] && [ "$DISK_ARG" -ge 1 ] && [ "$DISK_ARG" -le 2048 ]; then
+        DISK_GIB="$DISK_ARG"; DISK_KEEP=0
+      else
+        echo "error: invalid disk size '$DISK_ARG' (use GiB 1-2048 or 'keep')" >&2
+        exit 2
+      fi
+      ;;
+  esac
+elif [ -t 0 ] || [ "$FORCE_MENU" -eq 1 ]; then
+  choose_disk_size
+else
+  DISK_GIB="${P[disk_gib]:-512}"
+  DISK_KEEP=0
 fi
 
 # --- CPU / chipset / firmware / devices ---
@@ -1349,9 +1438,17 @@ if [ -z "$VDI" ] || [ ! -f "$VDI" ]; then
 fi
 VBoxManage storageattach "$VM" --storagectl=SATA --port=1 --device=0 --medium=emptydrive 2>/dev/null || true
 cap=$(VBoxManage showmediuminfo "$VDI" 2>/dev/null | awk -F: '/^Capacity:/ { gsub(/[^0-9]/, "", $2); print $2 }')
-target_mb=$(( ${P[disk_gib]} * 1024 ))
-if [ -n "$cap" ] && [ "$cap" -lt "$target_mb" ]; then
-  VBoxManage modifymedium "$VDI" --resize="$target_mb"
+cap_gib=$(( ${cap:-0} / 1024 ))
+if [ "${DISK_KEEP:-0}" -eq 1 ] || [ -z "${DISK_GIB:-}" ]; then
+  echo "Disk: keeping current capacity (${cap_gib} GiB)."
+else
+  target_mb=$(( DISK_GIB * 1024 ))
+  if [ -n "$cap" ] && [ "$cap" -lt "$target_mb" ]; then
+    echo "Disk: resizing from ${cap_gib} GiB to ${DISK_GIB} GiB..."
+    VBoxManage modifymedium "$VDI" --resize="$target_mb"
+  else
+    echo "Disk: current capacity (${cap_gib} GiB) is already >= ${DISK_GIB} GiB; not shrinking."
+  fi
 fi
 VBoxManage storageattach "$VM" --storagectl=SATA --port=0 --device=0 --type=hdd --medium="$VDI" --nonrotational=on
 

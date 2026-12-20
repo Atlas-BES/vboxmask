@@ -23,7 +23,7 @@ brands. The default/current profile is a **Lenovo ThinkPad T450s**:
 | Board | `LENOVO`, `20BWS1EH00`, `SDK0J40697 WIN`, serial `L1HF64N00A1` |
 | CPU | `Intel Core i7-5600U` profile, 2 vCPUs, SMBIOS strings `Intel(R) Corporation` / `Intel(R) Core(TM) i7-5600U CPU @ 2.60GHz` |
 | UUID | `b6a964a3-d45b-437f-9587-5ee8b4f81ff2` |
-| Disk | AHCI port 0: `SAMSUNG MZ7LN512HCHP-000L1`, serial `S1Z5NYAG812345`, FW `EXT41B6Q`, 512 GiB, non-rotational |
+| Disk | AHCI port 0: `SAMSUNG MZ7LN512HCHP-000L1`, serial `S1Z5NYAG812345`, FW `EXT41B6Q`, 512 GiB (resize menu / growth-only), non-rotational |
 | NIC | `82545EM` (Intel e1000), MAC `00:1B:21:A4:C7:E2` (Intel OUI; not VirtualBox's `08:00:27`) |
 | ACPI | OEM ID `LENOVO`, table ID `TPAD`, creator `INTL` |
 | Platform | chipset `ich9`, EFI firmware, HPET on, `paravirt-provider=none`, HDA audio, PS/2 input, xHCI + EHCI, clipboard/drag&drop off |
@@ -63,8 +63,10 @@ with the list of VMs.
 ./spoof.sh -p "HP Omen 15 (2016)" -r host     # pick profile by label; host's resolution
 ./spoof.sh -r 1280x720                        # non-interactive: current profile + resolution
 ./spoof.sh -r host                            # use the host display's current resolution
+./spoof.sh -d keep -r 1280x720                # do not resize the VDI at all
+./spoof.sh -d 256 -r 1280x720                 # resize VDI to 256 GiB (growth-only)
 ./spoof.sh -v "Windows 11" -r 1280x720        # explicit VM, no VM menu
-./spoof.sh -m                                 # force interactive profile/resolution menus
+./spoof.sh -m                                 # force interactive profile/resolution/disk menus
 ./spoof.sh -h                                 # help
 ```
 
@@ -72,7 +74,8 @@ Options:
 - `-v, --vm NAME` — VM name (skip VM menu)
 - `-p, --profile NAME` / `-b, --brand NAME` — profile ID or label, case-insensitive (skip profile menu)
 - `-r, --resolution R` — `WxH` or `host` (skip resolution menu)
-- `-m, --menu` — force TUI profile and resolution menus even without a TTY
+- `-d, --disk-gib N|keep` — resize VDI to N GiB (1-2048, growth-only) or `keep` to leave current capacity (skip disk menu). Aliases: `--disk-size`, `--disk`.
+- `-m, --menu` — force TUI profile/resolution/disk menus even without a TTY
 - `-l, --list-profiles` — print all profile IDs and labels, then exit
 - `-h, --help`
 
@@ -82,9 +85,14 @@ On an interactive terminal the script presents, in order:
 2. **Laptop profile menu** — pick the brand/model to spoof. The original
    **Lenovo ThinkPad T450s** is first and marked `(current)`.
 3. **Resolution menu** — pick a display resolution (see Resolution below).
+4. **Disk-size menu** — shown at the end: **Keep current (no resize)**, popular sizes
+   (64, 128, 256, 512, 1024, 2048 GiB), or a custom size (1-2048 GiB). Resizing is
+   growth-only; choosing a size at or below the current capacity prints a notice and
+   does not shrink the VDI.
 
-Without a TTY the script uses the current ThinkPad T450s profile and `1280x720` unless
-overridden with `-p/-b` and/or `-r`.
+Without a TTY the script uses the current ThinkPad T450s profile, `1280x720`, and the
+profile's `disk_gib` (default 512 GiB) unless overridden with `-p/-b`, `-r` and/or `-d`.
+`-d keep` skips resizing entirely.
 
 #### Included profiles
 
@@ -134,7 +142,9 @@ Each profile is a key=value block in `profile_blob()` in `spoof.sh` (IDs are lis
 - Board defaults: `board_asset_tag` (`No Asset Tag`), `board_loc_in_chass`
   (`Not Available`), `board_type` (10)
 - ACPI: `acpi_oem`, `acpi_tab`, `acpi_creator`
-- Disk: `disk_model`, `disk_serial`, `disk_fw`, `disk_gib` (default 512; growth-only resize)
+- Disk: `disk_model`, `disk_serial`, `disk_fw`, `disk_gib` (default 512; used as the
+  non-interactive resize target unless `-d` is given; the TUI disk menu can override it
+  with a popular/custom size or keep the current capacity; growth-only)
 - NIC: `mac`, `nic_type` (default 82545EM)
 
 VirtualBox ships a limited set of built-in CPU profiles
@@ -229,7 +239,8 @@ built-in mode table plus 16 custom slots, but Windows does not present them as c
   `AcpiOemTabId` exactly 4 chars, `AcpiCreatorId` ≤ 4).
 - `setextradata` without a value deletes the key.
 - Disk resize (`modifymedium --resize`) is growth-only and one-way: the VDI cannot be
-  shrunk back. It is sparse, so host disk usage stays near the used amount.
+  shrunk back. It is sparse, so host disk usage stays near the used amount. Use the
+  disk-size menu's **Keep current** option or `-d keep` to skip resizing.
 - `--hardware-uuid` plus `DmiSystemUuid` should match (profiles set both from `sys_uuid`).
   Changing them changes the Windows hardware hash, so **Windows activation resets**.
 
