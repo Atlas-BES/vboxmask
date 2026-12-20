@@ -50,8 +50,8 @@ Options:
 Installed VirtualBox VMs are detected with 'VBoxManage list vms'. On an
 interactive terminal a VM selection menu is shown first, then a laptop
 brand/model profile menu, then a resolution menu, then a disk-size menu.
-Without a TTY the current ThinkPad T450s profile, 1280x720 and the profile
-disk size are used unless overridden with options.
+Without a TTY the current ThinkPad T450s profile and 1280x720 are used and
+the disk is left at its current size unless overridden with options.
 EOF
 }
 
@@ -1033,7 +1033,6 @@ load_profile() {
   P[chassis_serial]="${P[chassis_serial]:-${P[sys_serial]:-}}"
   P[chassis_asset_tag]="${P[chassis_asset_tag]:-No Asset Tag}"
   P[nic_type]="${P[nic_type]:-82545EM}"
-  P[disk_gib]="${P[disk_gib]:-512}"
   P[oem_ver]="${P[oem_ver]:-${P[sys_vendor]:-}}"
   P[oem_rev]="${P[oem_rev]:-1S${P[sys_product]:-}${P[sys_serial]:-}}"
   for req in label bios_vendor bios_version bios_date bios_major bios_minor \
@@ -1203,16 +1202,23 @@ choose_resolution() {
   done
 }
 
+format_capacity_mb() {
+  awk -v m="${1:-0}" 'BEGIN {
+    if (m % 1024 == 0) printf "%d GiB", m / 1024;
+    else printf "%.2f GiB (%d MiB)", m / 1024, m;
+  }'
+}
+
 choose_disk_size() {
   local -a labels=()
-  local i choice custom vdi cap_mb cap_gib total
+  local i choice custom vdi cap_mb cap_disp total
   DISK_KEEP=1
   DISK_GIB=""
   vdi=$(VBoxManage showvminfo "$VM" --machinereadable 2>/dev/null | sed -n 's/^"SATA-0-0"="\(.*\)"$/\1/p' || true)
   cap_mb=$(VBoxManage showmediuminfo "$vdi" 2>/dev/null | awk -F: '/^Capacity:/ { gsub(/[^0-9]/, "", $2); print $2 }' || true)
-  cap_gib=$(( ${cap_mb:-0} / 1024 ))
+  cap_disp=$(format_capacity_mb "${cap_mb:-0}")
   labels=(
-    "Keep current (${cap_gib} GiB) - do not resize"
+    "Keep current (${cap_disp}) - do not resize"
     "64 GiB"
     "128 GiB"
     "256 GiB"
@@ -1223,7 +1229,7 @@ choose_disk_size() {
   total=${#labels[@]}
   while true; do
     echo
-    echo "Select disk size (current: ${cap_gib} GiB; resize is growth-only, no shrink):"
+    echo "Select disk size (current: ${cap_disp}; resize is growth-only, no shrink):"
     for i in "${!labels[@]}"; do
       printf '  %2d) %s\n' "$((i + 1))" "${labels[$i]}"
     done
@@ -1359,8 +1365,9 @@ if [ -n "$DISK_ARG" ]; then
 elif [ -t 0 ] || [ "$FORCE_MENU" -eq 1 ]; then
   choose_disk_size
 else
-  DISK_GIB="${P[disk_gib]:-512}"
-  DISK_KEEP=0
+  # Default: keep the disk at whatever capacity it already has.
+  DISK_KEEP=1
+  DISK_GIB=""
 fi
 
 # --- CPU / chipset / firmware / devices ---
@@ -1438,16 +1445,18 @@ if [ -z "$VDI" ] || [ ! -f "$VDI" ]; then
 fi
 VBoxManage storageattach "$VM" --storagectl=SATA --port=1 --device=0 --medium=emptydrive 2>/dev/null || true
 cap=$(VBoxManage showmediuminfo "$VDI" 2>/dev/null | awk -F: '/^Capacity:/ { gsub(/[^0-9]/, "", $2); print $2 }')
-cap_gib=$(( ${cap:-0} / 1024 ))
+cap_disp=$(format_capacity_mb "${cap:-0}")
 if [ "${DISK_KEEP:-0}" -eq 1 ] || [ -z "${DISK_GIB:-}" ]; then
-  echo "Disk: keeping current capacity (${cap_gib} GiB)."
+  echo "Disk: keeping current capacity (${cap_disp})."
 else
   target_mb=$(( DISK_GIB * 1024 ))
   if [ -n "$cap" ] && [ "$cap" -lt "$target_mb" ]; then
-    echo "Disk: resizing from ${cap_gib} GiB to ${DISK_GIB} GiB..."
+    echo "Disk: resizing from ${cap_disp} to ${DISK_GIB} GiB..."
     VBoxManage modifymedium "$VDI" --resize="$target_mb"
+  elif [ -n "$cap" ] && [ "$cap" -eq "$target_mb" ]; then
+    echo "Disk: already ${cap_disp}; leaving unchanged."
   else
-    echo "Disk: current capacity (${cap_gib} GiB) is already >= ${DISK_GIB} GiB; not shrinking."
+    echo "Disk: current capacity (${cap_disp}) is already larger than ${DISK_GIB} GiB; not shrinking."
   fi
 fi
 VBoxManage storageattach "$VM" --storagectl=SATA --port=0 --device=0 --type=hdd --medium="$VDI" --nonrotational=on

@@ -74,7 +74,7 @@ Options:
 - `-v, --vm NAME` — VM name (skip VM menu)
 - `-p, --profile NAME` / `-b, --brand NAME` — profile ID or label, case-insensitive (skip profile menu)
 - `-r, --resolution R` — `WxH` or `host` (skip resolution menu)
-- `-d, --disk-gib N|keep` — resize VDI to N GiB (1-2048, growth-only) or `keep` to leave current capacity (skip disk menu). Aliases: `--disk-size`, `--disk`.
+- `-d, --disk-gib N|keep` — resize VDI to N GiB (1-2048, growth-only) or `keep` to leave the current capacity unchanged; without `-d` non-interactive runs also keep the current size. Aliases: `--disk-size`, `--disk`.
 - `-m, --menu` — force TUI profile/resolution/disk menus even without a TTY
 - `-l, --list-profiles` — print all profile IDs and labels, then exit
 - `-h, --help`
@@ -85,14 +85,16 @@ On an interactive terminal the script presents, in order:
 2. **Laptop profile menu** — pick the brand/model to spoof. The original
    **Lenovo ThinkPad T450s** is first and marked `(current)`.
 3. **Resolution menu** — pick a display resolution (see Resolution below).
-4. **Disk-size menu** — shown at the end: **Keep current (no resize)**, popular sizes
-   (64, 128, 256, 512, 1024, 2048 GiB), or a custom size (1-2048 GiB). Resizing is
-   growth-only; choosing a size at or below the current capacity prints a notice and
-   does not shrink the VDI.
+4. **Disk-size menu** — shown at the end: **Keep current (<actual size>) - do not
+   resize**, popular sizes (64, 128, 256, 512, 1024, 2048 GiB), or a custom size
+   (1-2048 GiB). The current size shown is read from the VDI's actual capacity; **Keep
+   current** leaves the disk at whatever size it already is (e.g. 64 GiB stays 64 GiB).
+   Resizing is growth-only; choosing a size at or below the current capacity prints a
+   notice and does not shrink the VDI.
 
-Without a TTY the script uses the current ThinkPad T450s profile, `1280x720`, and the
-profile's `disk_gib` (default 512 GiB) unless overridden with `-p/-b`, `-r` and/or `-d`.
-`-d keep` skips resizing entirely.
+Without a TTY the script uses the current ThinkPad T450s profile and `1280x720`, and
+leaves the disk at its existing capacity unless `-d N` is given (`-d keep` also skips
+resizing).
 
 #### Included profiles
 
@@ -142,9 +144,8 @@ Each profile is a key=value block in `profile_blob()` in `spoof.sh` (IDs are lis
 - Board defaults: `board_asset_tag` (`No Asset Tag`), `board_loc_in_chass`
   (`Not Available`), `board_type` (10)
 - ACPI: `acpi_oem`, `acpi_tab`, `acpi_creator`
-- Disk: `disk_model`, `disk_serial`, `disk_fw`, `disk_gib` (default 512; used as the
-  non-interactive resize target unless `-d` is given; the TUI disk menu can override it
-  with a popular/custom size or keep the current capacity; growth-only)
+- Disk: `disk_model`, `disk_serial`, `disk_fw` (capacity is never changed implicitly;
+  resize only via the TUI disk menu or `-d N`, growth-only)
 - NIC: `mac`, `nic_type` (default 82545EM)
 
 VirtualBox ships a limited set of built-in CPU profiles
